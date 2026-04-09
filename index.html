@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JSONL Trace Viewer</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1e1e1e; color: #d4d4d4;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 14px;
+  }
+
+  /* Toolbar */
+  #toolbar {
+    position: sticky; top: 0; z-index: 10;
+    background: #252526; border-bottom: 1px solid #3c3c3c;
+    padding: 10px 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  #toolbar h1 { font-size: 15px; font-weight: 600; color: #e0e0e0; margin-right: 8px; }
+  #file-input { display: none; }
+  button {
+    background: #333; color: #ccc; border: 1px solid #555; border-radius: 4px;
+    padding: 5px 12px; font-size: 12px; cursor: pointer;
+  }
+  button:hover { background: #444; color: #fff; }
+  #file-info { font-size: 12px; color: #888; margin-left: auto; }
+
+  /* Drop zone */
+  #drop-zone {
+    border: 2px dashed #555; border-radius: 8px; padding: 40px;
+    text-align: center; color: #777; margin: 20px 16px; font-size: 14px;
+    transition: border-color 0.2s, color 0.2s;
+  }
+  #drop-zone.drag-over { border-color: #569cd6; color: #569cd6; }
+  #drop-zone.hidden { display: none; }
+
+  /* Viewer */
+  #viewer { padding: 8px 16px 40px; }
+
+  /* Entry card */
+  .entry { margin-bottom: 4px; border: 1px solid #333; border-radius: 4px; }
+  .entry-header {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+    cursor: pointer; user-select: none; background: #2a2a2a; border-radius: 4px;
+  }
+  .entry-header:hover { background: #333; }
+  .entry-header .arrow {
+    display: inline-block; width: 12px; font-size: 10px; color: #888;
+    transition: transform 0.15s ease;
+  }
+  .entry-header .arrow.expanded { transform: rotate(90deg); }
+  .entry-index { color: #666; font-size: 12px; font-family: 'SF Mono', 'Fira Code', Consolas, monospace; min-width: 30px; }
+  .entry-summary { color: #999; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .entry-body { display: none; padding: 6px 10px 10px 20px; border-top: 1px solid #333; overflow-x: auto; }
+  .entry-body.expanded { display: block; }
+
+  /* Type badges */
+  .badge {
+    font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 3px;
+    text-transform: uppercase; letter-spacing: 0.5px; white-space: nowrap;
+  }
+  .badge-user { background: #1a3a1a; color: #4ec94e; }
+  .badge-assistant { background: #2a1a3a; color: #b388ff; }
+  .badge-system { background: #2a2a2a; color: #888; }
+  .badge-tool_result { background: #1a2a3a; color: #64b5f6; }
+  .badge-attachment { background: #3a3a1a; color: #ffd54f; }
+  .badge-file-history-snapshot { background: #2a2a2a; color: #666; }
+  .badge-permission-mode { background: #2a2a2a; color: #666; }
+
+  /* JSON tree */
+  .json-tree { font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace; font-size: 13px; line-height: 1.5; }
+  .json-key { color: #9cdcfe; }
+  .json-string { color: #ce9178; }
+  .json-number { color: #b5cea8; }
+  .json-bool { color: #569cd6; }
+  .json-null { color: #808080; font-style: italic; }
+  .json-bracket { color: #888; }
+
+  /* Collapsible nodes */
+  .node { position: relative; }
+  .node-toggle {
+    display: inline-block; width: 14px; cursor: pointer; color: #888;
+    font-size: 10px; text-align: center; user-select: none;
+    transition: transform 0.15s ease;
+  }
+  .node-toggle:hover { color: #ccc; }
+  .node-toggle.expanded { transform: rotate(90deg); }
+  .node-children { display: none; margin-left: 20px; }
+  .node-children.expanded { display: block; }
+  .node-preview { color: #666; font-size: 12px; }
+  .node-line { display: flex; align-items: flex-start; }
+  .node-line .colon { color: #888; margin: 0 4px 0 0; }
+
+  /* Long string toggle */
+  .show-more {
+    color: #569cd6; cursor: pointer; font-size: 11px; margin-left: 4px;
+    border: none; background: none; font-family: inherit;
+  }
+  .show-more:hover { text-decoration: underline; }
+  .string-full { display: none; }
+  .string-full.visible { display: inline; }
+  .string-truncated.hidden { display: none; }
+</style>
+</head>
+<body>
+
+<div id="toolbar">
+  <h1>JSONL Trace Viewer</h1>
+  <input type="file" id="file-input" accept=".jsonl,.json">
+  <button id="btn-open">Open File</button>
+  <button id="btn-collapse" style="display:none">Collapse All</button>
+  <button id="btn-expand2" style="display:none">Expand Depth 2</button>
+  <button id="btn-expand" style="display:none">Expand All</button>
+  <span id="file-info"></span>
+</div>
+
+<div id="drop-zone">Drop a .jsonl file here, or click Open File</div>
+<div id="viewer"></div>
+
+<script>
+const viewer = document.getElementById('viewer');
+const dropZone = document.getElementById('drop-zone');
+const fileInput = document.getElementById('file-input');
+const fileInfo = document.getElementById('file-info');
+const btnOpen = document.getElementById('btn-open');
+const btnExpand = document.getElementById('btn-expand');
+const btnCollapse = document.getElementById('btn-collapse');
+const btnExpand2 = document.getElementById('btn-expand2');
+
+const STRING_TRUNCATE_LEN = 200;
+
+// --- File handling ---
+btnOpen.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', e => { if (e.target.files[0]) handleFile(e.target.files[0]); });
+
+// Prevent browser default file-open on the entire page
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => {
+  e.preventDefault();
+  if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+});
+dropZone.addEventListener('dragover', () => dropZone.classList.add('drag-over'));
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+document.addEventListener('dragleave', e => {
+  if (!e.relatedTarget) dropZone.classList.remove('drag-over');
+});
+
+function handleFile(file) {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const entries = parseJSONL(reader.result);
+    renderEntries(entries, file.name);
+  };
+  reader.readAsText(file);
+}
+
+function parseJSONL(text) {
+  return text.split('\n')
+    .filter(line => line.trim())
+    .map((line, i) => {
+      try { return JSON.parse(line); }
+      catch (e) { return { _parseError: true, _line: i + 1, _raw: line.substring(0, 200), _error: e.message }; }
+    });
+}
+
+// --- Rendering ---
+function renderEntries(entries, filename) {
+  viewer.innerHTML = '';
+  dropZone.classList.add('hidden');
+  fileInfo.textContent = `${filename} — ${entries.length} entries`;
+  [btnCollapse, btnExpand2, btnExpand].forEach(b => b.style.display = '');
+
+  const frag = document.createDocumentFragment();
+  entries.forEach((entry, i) => frag.appendChild(createEntryElement(entry, i)));
+  viewer.appendChild(frag);
+}
+
+function createEntryElement(entry, index) {
+  const div = document.createElement('div');
+  div.className = 'entry';
+
+  // Header
+  const header = document.createElement('div');
+  header.className = 'entry-header';
+
+  const arrow = document.createElement('span');
+  arrow.className = 'arrow';
+  arrow.textContent = '\u25B6';
+
+  const idx = document.createElement('span');
+  idx.className = 'entry-index';
+  idx.textContent = `[${String(index).padStart(2, '0')}]`;
+
+  const badge = document.createElement('span');
+  const entryType = entry.type || 'unknown';
+  badge.className = `badge badge-${entryType.replace(/[^a-z_-]/gi, '')}`;
+  badge.textContent = entryType;
+
+  const summary = document.createElement('span');
+  summary.className = 'entry-summary';
+  summary.textContent = getSummary(entry);
+
+  header.append(arrow, idx, badge, summary);
+
+  // Body
+  const body = document.createElement('div');
+  body.className = 'entry-body json-tree';
+  body.appendChild(renderValue(entry, null, 0));
+
+  header.addEventListener('click', () => {
+    arrow.classList.toggle('expanded');
+    body.classList.toggle('expanded');
+  });
+
+  div.append(header, body);
+  return div;
+}
+
+function getSummary(entry) {
+  const parts = [];
+  if (entry.timestamp) parts.push(entry.timestamp.replace('T', ' ').replace('Z', ''));
+  if (entry.uuid) parts.push(entry.uuid.substring(0, 8));
+
+  const msg = entry.message;
+  if (msg && typeof msg === 'object') {
+    const content = msg.content;
+    if (typeof content === 'string') {
+      parts.push(content.replace(/<[^>]+>/g, '').substring(0, 80));
+    } else if (Array.isArray(content)) {
+      for (const c of content) {
+        if (c && c.type === 'text' && c.text) {
+          parts.push(c.text.replace(/<[^>]+>/g, '').substring(0, 80));
+          break;
+        }
+        if (c && c.type === 'tool_use') { parts.push(`tool_use: ${c.name}`); break; }
+        if (c && c.type === 'thinking') { parts.push('(thinking)'); break; }
+      }
+    }
+  }
+  if (entry.subtype) parts.push(entry.subtype);
+  if (entry.durationMs) parts.push(`${entry.durationMs}ms`);
+  if (entry.permissionMode) parts.push(entry.permissionMode);
+  return parts.join(' · ');
+}
+
+// --- Recursive JSON renderer ---
+function renderValue(value, key, depth) {
+  const container = document.createElement('div');
+  container.className = 'node-line';
+  container.setAttribute('data-depth', depth);
+
+  if (value === null) {
+    appendKeyAndValue(container, key, () => {
+      const span = document.createElement('span');
+      span.className = 'json-null';
+      span.textContent = 'null';
+      return span;
+    });
+    return container;
+  }
+
+  const type = typeof value;
+
+  if (type === 'boolean') {
+    appendKeyAndValue(container, key, () => {
+      const span = document.createElement('span');
+      span.className = 'json-bool';
+      span.textContent = String(value);
+      return span;
+    });
+    return container;
+  }
+
+  if (type === 'number') {
+    appendKeyAndValue(container, key, () => {
+      const span = document.createElement('span');
+      span.className = 'json-number';
+      span.textContent = String(value);
+      return span;
+    });
+    return container;
+  }
+
+  if (type === 'string') {
+    appendKeyAndValue(container, key, () => renderString(value));
+    return container;
+  }
+
+  if (Array.isArray(value)) {
+    return renderCollapsible(container, key, value, depth, true);
+  }
+
+  if (type === 'object') {
+    return renderCollapsible(container, key, value, depth, false);
+  }
+
+  container.textContent = String(value);
+  return container;
+}
+
+function appendKeyAndValue(container, key, valueFn) {
+  if (key !== null) {
+    const keySpan = document.createElement('span');
+    keySpan.className = 'json-key';
+    keySpan.textContent = `"${key}"`;
+    const colon = document.createElement('span');
+    colon.className = 'colon';
+    colon.textContent = ': ';
+    container.append(keySpan, colon);
+  }
+  container.appendChild(valueFn());
+}
+
+function renderString(value) {
+  const wrapper = document.createElement('span');
+
+  if (value.length <= STRING_TRUNCATE_LEN) {
+    const span = document.createElement('span');
+    span.className = 'json-string';
+    span.textContent = `"${value}"`;
+    wrapper.appendChild(span);
+    return wrapper;
+  }
+
+  const truncated = document.createElement('span');
+  truncated.className = 'json-string string-truncated';
+  truncated.textContent = `"${value.substring(0, STRING_TRUNCATE_LEN)}…"`;
+
+  const full = document.createElement('span');
+  full.className = 'json-string string-full';
+  full.textContent = `"${value}"`;
+
+  const btn = document.createElement('button');
+  btn.className = 'show-more';
+  btn.textContent = `(${value.length} chars — show more)`;
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    const showing = full.classList.toggle('visible');
+    truncated.classList.toggle('hidden', showing);
+    btn.textContent = showing ? '(show less)' : `(${value.length} chars — show more)`;
+  });
+
+  wrapper.append(truncated, full, btn);
+  return wrapper;
+}
+
+function renderCollapsible(container, key, value, depth, isArray) {
+  const entries = isArray ? value.map((v, i) => [i, v]) : Object.entries(value);
+  const count = entries.length;
+  const openBracket = isArray ? '[' : '{';
+  const closeBracket = isArray ? ']' : '}';
+  const label = isArray ? `Array(${count})` : `${count} keys`;
+
+  const toggle = document.createElement('span');
+  toggle.className = 'node-toggle';
+  toggle.textContent = '\u25B6';
+
+  const headerLine = document.createElement('span');
+  if (key !== null) {
+    const keySpan = document.createElement('span');
+    keySpan.className = 'json-key';
+    keySpan.textContent = `"${key}"`;
+    const colon = document.createElement('span');
+    colon.className = 'colon';
+    colon.textContent = ': ';
+    headerLine.append(keySpan, colon);
+  }
+  const bracketOpen = document.createElement('span');
+  bracketOpen.className = 'json-bracket';
+  bracketOpen.textContent = openBracket;
+  const preview = document.createElement('span');
+  preview.className = 'node-preview';
+  preview.textContent = ` ${label} `;
+  const bracketClose = document.createElement('span');
+  bracketClose.className = 'json-bracket';
+  bracketClose.textContent = closeBracket;
+  headerLine.append(bracketOpen, preview, bracketClose);
+
+  const children = document.createElement('div');
+  children.className = 'node-children';
+  children.setAttribute('data-depth', depth);
+
+  let built = false;
+  function buildChildren() {
+    if (built) return;
+    built = true;
+    entries.forEach(([k, v]) => children.appendChild(renderValue(v, isArray ? null : k, depth + 1)));
+    const close = document.createElement('div');
+    close.className = 'json-bracket';
+    close.textContent = closeBracket;
+    children.appendChild(close);
+  }
+
+  toggle.addEventListener('click', e => {
+    e.stopPropagation();
+    buildChildren();
+    toggle.classList.toggle('expanded');
+    children.classList.toggle('expanded');
+    preview.style.display = children.classList.contains('expanded') ? 'none' : '';
+    bracketClose.style.display = children.classList.contains('expanded') ? 'none' : '';
+  });
+
+  container.innerHTML = '';
+  container.className = 'node';
+  container.setAttribute('data-depth', depth);
+  container.append(toggle, headerLine, children);
+  return container;
+}
+
+// --- Global controls ---
+btnExpand.addEventListener('click', () => setAllNodes(true));
+btnCollapse.addEventListener('click', () => {
+  setAllNodes(false);
+  viewer.querySelectorAll('.entry-body').forEach(b => b.classList.remove('expanded'));
+  viewer.querySelectorAll('.entry-header .arrow').forEach(a => a.classList.remove('expanded'));
+});
+btnExpand2.addEventListener('click', () => {
+  // Expand all entries, expand nodes to depth 2
+  viewer.querySelectorAll('.entry-header .arrow').forEach(a => a.classList.add('expanded'));
+  viewer.querySelectorAll('.entry-body').forEach(b => b.classList.add('expanded'));
+  viewer.querySelectorAll('.node').forEach(node => {
+    const depth = parseInt(node.getAttribute('data-depth') || '0');
+    const toggle = node.querySelector(':scope > .node-toggle');
+    const children = node.querySelector(':scope > .node-children');
+    const preview = node.querySelector(':scope > span > .node-preview');
+    const closeBracket = node.querySelector(':scope > span > .json-bracket:last-child');
+    if (!toggle || !children) return;
+    if (depth < 2) {
+      // Build children lazily
+      toggle.click();
+      if (!toggle.classList.contains('expanded')) toggle.click();
+    } else {
+      if (toggle.classList.contains('expanded')) toggle.click();
+    }
+  });
+});
+
+function setAllNodes(expand) {
+  viewer.querySelectorAll('.node').forEach(node => {
+    const toggle = node.querySelector(':scope > .node-toggle');
+    const children = node.querySelector(':scope > .node-children');
+    if (!toggle || !children) return;
+    const isExpanded = toggle.classList.contains('expanded');
+    if (expand && !isExpanded) toggle.click();
+    if (!expand && isExpanded) toggle.click();
+  });
+  if (expand) {
+    viewer.querySelectorAll('.entry-header .arrow').forEach(a => a.classList.add('expanded'));
+    viewer.querySelectorAll('.entry-body').forEach(b => b.classList.add('expanded'));
+  }
+}
+</script>
+</body>
+</html>
