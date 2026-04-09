@@ -93,6 +93,28 @@
   .node-line { display: flex; align-items: flex-start; }
   .node-line .colon { color: #888; margin: 0 4px 0 0; }
 
+  /* Turn groups */
+  .turn-group { margin-bottom: 12px; border-left: 3px solid #444; border-radius: 2px; }
+  .turn-group.turn-color-1 { border-left-color: #569cd6; }
+  .turn-group.turn-color-2 { border-left-color: #c586c0; }
+  .turn-group.turn-color-3 { border-left-color: #4ec94e; }
+  .turn-group.setup { border-left-color: #555; }
+  .turn-group.between { border-left-color: #333; }
+  .turn-header {
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    background: #2d2d2d; cursor: pointer; user-select: none; border-radius: 2px 2px 0 0;
+  }
+  .turn-header:hover { background: #353535; }
+  .turn-header .arrow { display: inline-block; width: 12px; font-size: 10px; color: #888; transition: transform 0.15s ease; }
+  .turn-header .arrow.expanded { transform: rotate(90deg); }
+  .turn-label { font-weight: 600; color: #e0e0e0; font-size: 13px; white-space: nowrap; }
+  .turn-prompt { color: #9cdcfe; font-size: 12px; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .turn-stats { color: #777; font-size: 11px; white-space: nowrap; margin-left: auto; }
+  .turn-group.setup .turn-label, .turn-group.between .turn-label { color: #777; font-weight: 400; }
+  .turn-group.setup .turn-header, .turn-group.between .turn-header { background: #252525; }
+  .turn-body { padding: 2px 0 2px 8px; }
+  .turn-body.collapsed { display: none; }
+
   /* Long string toggle */
   .show-more {
     color: #569cd6; cursor: pointer; font-size: 11px; margin-left: 4px;
@@ -165,6 +187,52 @@ function parseJSONL(text) {
     });
 }
 
+// --- Turn grouping ---
+function isTurnStart(entry) {
+  return entry.type === 'user' && 'promptId' in entry && 'permissionMode' in entry && !entry.isMeta;
+}
+function isTurnEnd(entry) {
+  return entry.type === 'system' && entry.subtype === 'turn_duration';
+}
+function extractPrompt(entry) {
+  const msg = entry.message;
+  if (!msg) return '';
+  const content = msg.content;
+  if (typeof content === 'string') return content.replace(/<[^>]+>/g, '').trim().substring(0, 120);
+  if (Array.isArray(content)) {
+    for (const c of content) {
+      if (c && c.type === 'text' && c.text) {
+        const clean = c.text.replace(/<[^>]+>/g, '').trim();
+        if (clean) return clean.substring(0, 120);
+      }
+    }
+  }
+  return '';
+}
+function groupByTurn(entries) {
+  const groups = [];
+  let current = { label: 'Setup', type: 'setup', entries: [] };
+  let turnNum = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (isTurnStart(entry) && (!current.turnStarted)) {
+      // Close previous group if it has entries
+      if (current.entries.length) groups.push(current);
+      turnNum++;
+      current = { label: `Turn ${turnNum}`, type: 'turn', turnNum, prompt: extractPrompt(entry), entries: [], turnStarted: true };
+    }
+    current.entries.push({ entry, index: i });
+    if (isTurnEnd(entry)) {
+      current.durationMs = entry.durationMs;
+      current.messageCount = entry.messageCount;
+      groups.push(current);
+      current = { label: null, type: 'between', entries: [] };
+    }
+  }
+  if (current.entries.length) groups.push(current);
+  return groups;
+}
+
 // --- Rendering ---
 function renderEntries(entries, filename) {
   viewer.innerHTML = '';
@@ -172,8 +240,62 @@ function renderEntries(entries, filename) {
   fileInfo.textContent = `${filename} — ${entries.length} entries`;
   [btnCollapse, btnExpand2, btnExpand].forEach(b => b.style.display = '');
 
+  const groups = groupByTurn(entries);
+  const turnColors = ['turn-color-1', 'turn-color-2', 'turn-color-3'];
   const frag = document.createDocumentFragment();
-  entries.forEach((entry, i) => frag.appendChild(createEntryElement(entry, i)));
+
+  for (const group of groups) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'turn-group';
+    if (group.type === 'setup') wrapper.classList.add('setup');
+    else if (group.type === 'between') wrapper.classList.add('between');
+    else if (group.type === 'turn') wrapper.classList.add(turnColors[(group.turnNum - 1) % turnColors.length]);
+
+    // Turn header
+    const header = document.createElement('div');
+    header.className = 'turn-header';
+
+    const arrow = document.createElement('span');
+    arrow.className = 'arrow expanded';
+    arrow.textContent = '\u25B6';
+
+    const label = document.createElement('span');
+    label.className = 'turn-label';
+    label.textContent = group.label || `(${group.entries.length} entries)`;
+
+    header.append(arrow, label);
+
+    if (group.prompt) {
+      const prompt = document.createElement('span');
+      prompt.className = 'turn-prompt';
+      prompt.textContent = `"${group.prompt}"`;
+      header.appendChild(prompt);
+    }
+    if (group.durationMs || group.messageCount) {
+      const stats = document.createElement('span');
+      stats.className = 'turn-stats';
+      const parts = [];
+      if (group.durationMs) parts.push(`${(group.durationMs / 1000).toFixed(1)}s`);
+      if (group.messageCount) parts.push(`${group.messageCount} msgs`);
+      stats.textContent = parts.join(' · ');
+      header.appendChild(stats);
+    }
+
+    // Body with entries
+    const body = document.createElement('div');
+    body.className = 'turn-body';
+    for (const { entry, index } of group.entries) {
+      body.appendChild(createEntryElement(entry, index));
+    }
+
+    header.addEventListener('click', () => {
+      arrow.classList.toggle('expanded');
+      body.classList.toggle('collapsed');
+    });
+
+    wrapper.append(header, body);
+    frag.appendChild(wrapper);
+  }
   viewer.appendChild(frag);
 }
 
@@ -415,6 +537,9 @@ btnCollapse.addEventListener('click', () => {
   setAllNodes(false);
   viewer.querySelectorAll('.entry-body').forEach(b => b.classList.remove('expanded'));
   viewer.querySelectorAll('.entry-header .arrow').forEach(a => a.classList.remove('expanded'));
+  // Also collapse turn groups
+  viewer.querySelectorAll('.turn-body').forEach(b => b.classList.add('collapsed'));
+  viewer.querySelectorAll('.turn-header .arrow').forEach(a => a.classList.remove('expanded'));
 });
 btnExpand2.addEventListener('click', () => {
   // Expand all entries, expand nodes to depth 2
@@ -446,6 +571,9 @@ function setAllNodes(expand) {
     if (expand && !isExpanded) toggle.click();
     if (!expand && isExpanded) toggle.click();
   });
+  // Ensure turn groups are expanded/collapsed too
+  viewer.querySelectorAll('.turn-body').forEach(b => b.classList.toggle('collapsed', !expand));
+  viewer.querySelectorAll('.turn-header .arrow').forEach(a => a.classList.toggle('expanded', expand));
   if (expand) {
     viewer.querySelectorAll('.entry-header .arrow').forEach(a => a.classList.add('expanded'));
     viewer.querySelectorAll('.entry-body').forEach(b => b.classList.add('expanded'));
